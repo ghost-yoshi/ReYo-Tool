@@ -1,8 +1,8 @@
 """Compile le frontend en mode SPA et dépose le résultat dans ./static.
 
 Utilisé par les déploiements qui n'exécutent pas le Dockerfile (Vercel) :
-`[tool.vercel.scripts] build = "python build.py"`. main.py monte ensuite ./static
-sur "/", Vercel promeut les fichiers sur son CDN et la route "/" sert index.html.
+`buildCommand = "python3 build.py"`. `vercel.json` sert ensuite ./static sur "/"
+et route /api/* vers app.py (FastAPI).
 """
 
 import os
@@ -13,8 +13,17 @@ from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent
 FRONT = RACINE / "frontend"
-SORTIE = FRONT / ".output" / "public"
+CANDIDATS_SORTIE = [
+    FRONT / ".output" / "public",
+    FRONT / ".vercel" / "output" / "static",
+    FRONT / "dist" / "client",
+    FRONT / "dist",
+]
 DESTINATION = RACINE / "static"
+
+
+def _trouver_sortie() -> Path | None:
+    return next((chemin for chemin in CANDIDATS_SORTIE if chemin.is_dir()), None)
 
 
 def main() -> int:
@@ -29,18 +38,19 @@ def main() -> int:
         env={**os.environ, "VITE_REYO_API_URL": "/api"},
     )
 
-    if not SORTIE.is_dir():
-        print(f"Build introuvable : {SORTIE}", file=sys.stderr)
+    sortie = _trouver_sortie()
+    if sortie is None:
+        print(f"Build introuvable dans : {', '.join(str(c) for c in CANDIDATS_SORTIE)}", file=sys.stderr)
         return 1
 
-    # Le build SPA produit _shell.html ; StaticFiles et la route "/" cherchent index.html.
-    index, coquille = SORTIE / "index.html", SORTIE / "_shell.html"
+    # Le build SPA peut produire _shell.html ; Vercel et StaticFiles cherchent index.html.
+    index, coquille = sortie / "index.html", sortie / "_shell.html"
     if not index.exists() and coquille.exists():
         shutil.copyfile(coquille, index)
 
     shutil.rmtree(DESTINATION, ignore_errors=True)
-    shutil.copytree(SORTIE, DESTINATION)
-    print(f"Frontend prêt dans {DESTINATION}")
+    shutil.copytree(sortie, DESTINATION)
+    print(f"Frontend prêt dans {DESTINATION} (depuis {sortie})")
     return 0
 
 
