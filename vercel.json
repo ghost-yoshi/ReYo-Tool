@@ -3,16 +3,16 @@
   "buildCommand": "python3 build.py",
   "outputDirectory": "static",
   "functions": {
-    "app.py": {
+    "api/index.py": {
       "maxDuration": 60,
-      "includeFiles": "static/**"
+      "includeFiles": "src/**"
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/app.py" },
-    { "source": "/health", "destination": "/app.py" },
-    { "source": "/docs", "destination": "/app.py" },
-    { "source": "/openapi.json", "destination": "/app.py" },
+    { "source": "/api/(.*)", "destination": "/api/index.py" },
+    { "source": "/health", "destination": "/api/index.py" },
+    { "source": "/docs", "destination": "/api/index.py" },
+    { "source": "/openapi.json", "destination": "/api/index.py" },
     { "source": "/assets/(.*)", "destination": "/assets/$1" },
     { "source": "/favicon.ico", "destination": "/favicon.ico" },
     { "source": "/(.*)", "destination": "/index.html" }
