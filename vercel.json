@@ -13,6 +13,8 @@
     { "source": "/health", "destination": "/app.py" },
     { "source": "/docs", "destination": "/app.py" },
     { "source": "/openapi.json", "destination": "/app.py" },
+    { "source": "/assets/(.*)", "destination": "/assets/$1" },
+    { "source": "/favicon.ico", "destination": "/favicon.ico" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
