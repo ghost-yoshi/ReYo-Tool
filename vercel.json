@@ -8,12 +8,11 @@
       "includeFiles": "static/**"
     }
   },
-  "routes": [
-    { "src": "/api/(.*)", "dest": "/app.py" },
-    { "src": "/health", "dest": "/app.py" },
-    { "src": "/docs", "dest": "/app.py" },
-    { "src": "/openapi.json", "dest": "/app.py" },
-    { "handle": "filesystem" },
-    { "src": "/(.*)", "dest": "/index.html" }
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/app.py" },
+    { "source": "/health", "destination": "/app.py" },
+    { "source": "/docs", "destination": "/app.py" },
+    { "source": "/openapi.json", "destination": "/app.py" },
+    { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
