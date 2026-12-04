@@ -2,54 +2,137 @@ import json
 import logging
 import os
 import re
+import time
 import unicodedata
-from io import BytesIO
+from collections import defaultdict, deque
 from pathlib import Path
+from threading import Lock
 from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from reyo.prompts import PROMPT_STRUCTURE, PROMPT_STRUCTURE_VERSION, construire_prompt_reparation
+from reyo.render.renderer_docx import DocxRenderer
+from reyo.render.theme import THEMES_PREDEFINIS, ThemeConfig
 from reyo.schema import Structure
 from reyo.validation import valider_structure
-from reyo.render.theme import THEMES_PREDEFINIS, ThemeConfig
-from reyo.render.renderer_docx import DocxRenderer
-from fastapi.middleware.cors import CORSMiddleware
-
-#utils
-
 
 logger = logging.getLogger(__name__)
 
 MAX_CORPS_OCTETS = 2 * 1024 * 1024  # 2 Mio
+RATE_LIMIT_FENETRE_SEC = 60
+RATE_LIMIT_RENDER_MAX = int(os.getenv("REYO_RATE_LIMIT_RENDER", "20"))
+RATE_LIMIT_API_MAX = int(os.getenv("REYO_RATE_LIMIT_API", "60"))
 
 
-async def _reponse_413(send) -> None:
-    corps = json.dumps({"detail": "Requête trop volumineuse (2 Mio maximum)."}).encode()
-    await send(
-        {
-            "type": "http.response.start",
-            "status": 413,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(corps)).encode()),
-            ],
-        }
-    )
+async def _reponse_json_erreur(send, status: int, detail: str, extra_headers: list[tuple[bytes, bytes]] | None = None) -> None:
+    corps = json.dumps({"detail": detail}).encode()
+    headers: list[tuple[bytes, bytes]] = [
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(corps)).encode()),
+    ]
+    if extra_headers:
+        headers.extend(extra_headers)
+    await send({"type": "http.response.start", "status": status, "headers": headers})
     await send({"type": "http.response.body", "body": corps})
 
 
-class LimiteurTailleCorps:
-    """Refuse en 413 les corps de requête au-delà de `max_octets`.
+class LimiteurDebit:
+    """Rate limiter en mémoire par IP (fenêtre glissante) pour protéger l'API sur Vercel."""
 
-    Le corps est tamponné jusqu'à la limite puis rejoué à l'application : inutile
-    de laisser FastAPI désérialiser plusieurs mégaoctets pour rien. La limite est
-    globale ; un futur endpoint d'upload de captures aura besoin de la sienne.
-    """
+    def __init__(
+        self,
+        app,
+        *,
+        fenetre_sec: int = RATE_LIMIT_FENETRE_SEC,
+        limite_api: int = RATE_LIMIT_API_MAX,
+        limite_render: int = RATE_LIMIT_RENDER_MAX,
+    ) -> None:
+        self.app = app
+        self.fenetre_sec = fenetre_sec
+        self.limite_api = limite_api
+        self.limite_render = limite_render
+        self._historique: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+        self._lock = Lock()
+
+    @staticmethod
+    def _extraire_ip(scope) -> str:
+        headers = dict(scope.get("headers") or [])
+        forwarded = headers.get(b"x-forwarded-for", b"").decode("latin-1").strip()
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+        real_ip = headers.get(b"x-real-ip", b"").decode("latin-1").strip()
+        if real_ip:
+            return real_ip
+        client = scope.get("client")
+        return client[0] if client else "inconnu"
+
+    def _verifier(self, ip: str, groupe: str, limite: int) -> tuple[bool, int, int]:
+        maintenant = time.monotonic()
+        seuil = maintenant - self.fenetre_sec
+        cle = (ip, groupe)
+        with self._lock:
+            file = self._historique[cle]
+            while file and file[0] <= seuil:
+                file.popleft()
+            if len(file) >= limite:
+                attente = max(1, int(self.fenetre_sec - (maintenant - file[0])) + 1)
+                return False, 0, attente
+            file.append(maintenant)
+            restant = max(0, limite - len(file))
+            return True, restant, self.fenetre_sec
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or os.getenv("REYO_RATE_LIMIT_ENABLED", "true").lower() == "false":
+            await self.app(scope, receive, send)
+            return
+
+        chemin = scope.get("path", "")
+        if not chemin.startswith("/api/") or chemin == "/api/health":
+            await self.app(scope, receive, send)
+            return
+
+        est_render = chemin == "/api/render"
+        groupe = "render" if est_render else "api"
+        limite = self.limite_render if est_render else self.limite_api
+        ip = self._extraire_ip(scope)
+
+        autorise, restant, reset_sec = self._verifier(ip, groupe, limite)
+        if not autorise:
+            await _reponse_json_erreur(
+                send,
+                429,
+                f"Trop de requêtes. Réessayez dans {reset_sec} s.",
+                extra_headers=[
+                    (b"retry-after", str(reset_sec).encode()),
+                    (b"x-ratelimit-limit", str(limite).encode()),
+                    (b"x-ratelimit-remaining", b"0"),
+                    (b"x-ratelimit-reset", str(reset_sec).encode()),
+                ],
+            )
+            return
+
+        async def send_avec_entetes(message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                headers.extend([
+                    (b"x-ratelimit-limit", str(limite).encode()),
+                    (b"x-ratelimit-remaining", str(restant).encode()),
+                    (b"x-ratelimit-reset", str(reset_sec).encode()),
+                ])
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_avec_entetes)
+
+
+class LimiteurTailleCorps:
+    """Refuse en 413 les corps de requête au-delà de `max_octets`."""
 
     def __init__(self, app, max_octets: int = MAX_CORPS_OCTETS) -> None:
         self.app = app
@@ -62,7 +145,7 @@ class LimiteurTailleCorps:
 
         annonce = dict(scope.get("headers") or []).get(b"content-length")
         if annonce and annonce.isdigit() and int(annonce) > self.max_octets:
-            await _reponse_413(send)
+            await _reponse_json_erreur(send, 413, "Requête trop volumineuse (2 Mio maximum).")
             return
 
         corps = bytearray()
@@ -72,7 +155,7 @@ class LimiteurTailleCorps:
                 return
             corps.extend(message.get("body", b""))
             if len(corps) > self.max_octets:
-                await _reponse_413(send)
+                await _reponse_json_erreur(send, 413, "Requête trop volumineuse (2 Mio maximum).")
                 return
             if not message.get("more_body", False):
                 break
@@ -90,12 +173,7 @@ class LimiteurTailleCorps:
 
 
 def _origines_autorisees(valeur: str | None = None) -> list[str]:
-    """Origines autorisées, fournies par REYO_CORS_ORIGINS (séparées par des virgules).
-
-    La liste ne contient jamais "*" : le wildcard est interdit dès que des
-    credentials sont autorisés, et Starlette le remplacerait par un reflet de
-    l'origine appelante, ce qui revient à ouvrir l'API à tout site.
-    """
+    """Origines autorisées, fournies par REYO_CORS_ORIGINS (séparées par des virgules)."""
     brute = os.getenv("REYO_CORS_ORIGINS", "") if valeur is None else valeur
     return [origine.strip().rstrip("/") for origine in brute.split(",") if origine.strip()]
 
@@ -106,18 +184,16 @@ app = FastAPI(title="ReYo")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_ORIGINES_CORS,
-    # En conteneur le front est servi par ce même service (même origine, pas de CORS).
-    # En développement il vient de Vite, d'où l'autorisation des hôtes locaux.
     allow_origin_regex=r"^http://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(LimiteurDebit)
 app.add_middleware(LimiteurTailleCorps, max_octets=MAX_CORPS_OCTETS)
 
-# Toutes les routes métier vivent sous /api, ce qui correspond au VITE_REYO_API_URL
-# utilisé pour compiler le frontend (Dockerfile).
 router = APIRouter(prefix="/api")
+
 
 class RenderRequest(BaseModel):
     structure: Structure
@@ -169,6 +245,7 @@ def validate(req: ValidateRequest) -> ValidateResponse:
         ),
     )
 
+
 def _etat_service() -> dict[str, str]:
     return {"status": "ok"}
 
@@ -191,11 +268,7 @@ _LONGUEUR_MAX_TIGE = 100
 
 
 def _nom_fichier_sur(chemin: Path) -> str:
-    """Nom de fichier utilisable dans un en-tête : pas de CR/LF, de guillemet ni de chemin.
-
-    Le nom vient du JSON produit par l'IA (`regles_rendu.filename`), donc d'une source
-    non digne de confiance : il ne doit jamais pouvoir casser l'en-tête HTTP.
-    """
+    """Nom de fichier utilisable dans un en-tête : pas de CR/LF, de guillemet ni de chemin."""
     nom = Path(chemin).name
     nom = _CARACTERES_DANGEREUX.sub("_", nom).strip(" ._") or "compte_rendu.docx"
     tige = nom[:-5] if nom.lower().endswith(".docx") else nom
@@ -212,13 +285,13 @@ def _entete_telechargement(nom: str) -> str:
 
 
 @router.post("/render")
-def render(req: RenderRequest):
+def render(req: RenderRequest) -> Response:
     if req.theme not in THEMES_PREDEFINIS:
         raise HTTPException(422, f'theme inconnu: {req.theme}')
     r = DocxRenderer(req.structure, THEMES_PREDEFINIS[req.theme])
     buf = r.to_bytes()
-    return StreamingResponse(
-        BytesIO(buf),
+    return Response(
+        content=buf,
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={
             "Content-Disposition": _entete_telechargement(_nom_fichier_sur(r.filename))
@@ -248,8 +321,6 @@ def _page_accueil(repertoire: Path) -> Path | None:
     return None
 
 
-# Le frontend compilé est servi à la racine ; les routes /api et la documentation,
-# déclarées plus haut, restent prioritaires. Sans build, l'accueil renvoie un 404 JSON.
 _REPERTOIRE_STATIQUE = _repertoire_static()
 _PAGE_ACCUEIL = _page_accueil(_REPERTOIRE_STATIQUE) if _REPERTOIRE_STATIQUE else None
 

@@ -36,7 +36,7 @@ class DocxRenderer:
         self.theme = theme
         self.filename = self._resoudre_nom_fichier(output_filename)
         # Initialisés par construire() : l'instance est donc réutilisable
-        self.doc: Document = None
+        self.doc: Document | None = None
         self._n_fig = 0
 
     # ------------------------------------------------------------------
@@ -84,6 +84,7 @@ class DocxRenderer:
         return nom
 
     def _configurer_marges(self) -> None:
+        assert self.doc is not None
         for section in self.doc.sections:
             section.top_margin = section.bottom_margin = Inches(1)
             section.left_margin = section.right_margin = Inches(1)
@@ -126,74 +127,139 @@ class DocxRenderer:
         shd = OxmlElement("w:shd")
         shd.set(qn("w:val"), "clear")
         shd.set(qn("w:color"), "auto")
-        shd.set(qn("w:fill"), hex_fill)
+        shd.set(qn("w:fill"), hex_fill.lstrip("#"))
         p._p.get_or_add_pPr().append(shd)
 
     @staticmethod
-    def _appliquer_cadre(p, hex_color: str = COULEUR_CADRE) -> None:
+    def _appliquer_bordures(
+        p,
+        *,
+        cotes: tuple[str, ...] = ("top", "left", "bottom", "right"),
+        val: str = "dashed",
+        sz: str = "6",
+        space: str = "8",
+        hex_color: str = COULEUR_CADRE,
+    ) -> None:
         bordures = OxmlElement("w:pBdr")
-        for cote in ("top", "left", "bottom", "right"):
+        couleur = hex_color.lstrip("#")
+        for cote in cotes:
             e = OxmlElement(f"w:{cote}")
-            e.set(qn("w:val"), "dashed")
-            e.set(qn("w:sz"), "6")
-            e.set(qn("w:space"), "8")
-            e.set(qn("w:color"), hex_color)
+            e.set(qn("w:val"), val)
+            e.set(qn("w:sz"), sz)
+            e.set(qn("w:space"), space)
+            e.set(qn("w:color"), couleur)
             bordures.append(e)
         p._p.get_or_add_pPr().append(bordures)
+
+    @staticmethod
+    def _appliquer_cadre(p, hex_color: str = COULEUR_CADRE) -> None:
+        DocxRenderer._appliquer_bordures(p, hex_color=hex_color)
 
     # ------------------------------------------------------------------
     # Blocs du document
     # ------------------------------------------------------------------
 
     def _ecrire_titre_et_entete(self) -> None:
+        assert self.doc is not None
         meta = self.structure.meta
+        accent = self.theme.couleur_accent or self.theme.couleur_primaire
 
         p = self.doc.add_paragraph()
-        self._ajouter_texte(
-            p, meta.titre,
-            taille=self.theme.taille_titre, gras=True, couleur=self.theme.couleur_primaire,
-        )
-        p.paragraph_format.space_after = Pt(8)
+        if self.theme.style_titre == "bandeau":
+            self._appliquer_fond(p, self.theme.couleur_primaire)
+            p.paragraph_format.left_indent = Inches(0.1)
+            p.paragraph_format.right_indent = Inches(0.1)
+            p.paragraph_format.space_before = Pt(4)
+            self._ajouter_texte(
+                p, meta.titre,
+                taille=self.theme.taille_titre, gras=True, couleur="FFFFFF",
+            )
+        elif self.theme.style_titre == "barre_gauche":
+            self._appliquer_bordures(p, cotes=("left",), val="single", sz="24", space="10", hex_color=accent)
+            p.paragraph_format.left_indent = Inches(0.12)
+            self._ajouter_texte(
+                p, meta.titre,
+                taille=self.theme.taille_titre, gras=True, couleur=self.theme.couleur_primaire,
+            )
+        elif self.theme.style_titre == "souligne":
+            self._appliquer_bordures(p, cotes=("bottom",), val="single", sz="12", space="6", hex_color=accent)
+            self._ajouter_texte(
+                p, meta.titre,
+                taille=self.theme.taille_titre, gras=True, couleur=self.theme.couleur_primaire,
+            )
+        else:
+            self._ajouter_texte(
+                p, meta.titre,
+                taille=self.theme.taille_titre, gras=True, couleur=self.theme.couleur_primaire,
+            )
 
         lignes = list(self.structure.regles_rendu.entete)
         if meta.enseignant:
             lignes.append(f"Enseignant(s) : {meta.enseignant}")
 
+        if not lignes:
+            p.paragraph_format.space_after = Pt(14)
+            return
+
+        p.paragraph_format.space_after = Pt(8)
         dernier = p
         for ligne in lignes:
             dernier = self.doc.add_paragraph()
-            dernier.paragraph_format.space_after = Pt(0)
+            dernier.paragraph_format.space_after = Pt(1)
             self._ajouter_texte(dernier, ligne, taille=9.5, couleur=self.theme.couleur_secondaire)
-        dernier.paragraph_format.space_after = Pt(14)
+        dernier.paragraph_format.space_after = Pt(16)
 
     def _bloc_titre(self, texte: str, niveau: int) -> None:
+        assert self.doc is not None
         # Style Heading (volet de navigation Word) + mise en forme du thème par-dessus
         p = self.doc.add_paragraph(style=f"Heading {niveau}")
         taille = self.theme.taille_section if niveau == 1 else self.theme.taille_texte + 1
+        accent = self.theme.couleur_accent or self.theme.couleur_primaire
+
+        if niveau == 1:
+            if self.theme.style_section == "barre_gauche":
+                self._appliquer_bordures(p, cotes=("left",), val="single", sz="18", space="8", hex_color=accent)
+                p.paragraph_format.left_indent = Inches(0.08)
+            elif self.theme.style_section == "souligne":
+                self._appliquer_bordures(p, cotes=("bottom",), val="single", sz="6", space="4", hex_color=accent)
+            elif self.theme.style_section == "pilule":
+                self._appliquer_fond(p, self.theme.couleur_fond_code or FOND_CODE)
+                self._appliquer_bordures(p, cotes=("left",), val="single", sz="18", space="8", hex_color=accent)
+
         self._ajouter_texte(
             p, texte, taille=taille, gras=True, couleur=self.theme.couleur_primaire,
         )
         p.paragraph_format.space_before = Pt(14 if niveau == 1 else 10)
-        p.paragraph_format.space_after = Pt(4)
+        p.paragraph_format.space_after = Pt(5)
 
     def _bloc_paragraphe(self, texte: str) -> None:
+        assert self.doc is not None
         p = self.doc.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        p.paragraph_format.line_spacing = self.theme.interligne
+        p.paragraph_format.space_after = Pt(6)
         self._ajouter_texte(p, texte)
 
     def _bloc_commande(self, texte: str) -> None:
+        assert self.doc is not None
         p = self.doc.add_paragraph()
-        self._appliquer_fond(p, FOND_CODE)  # le XML brut d'abord, le formatage ensuite
-        p.paragraph_format.left_indent = Inches(0.15)
-        self._ajouter_texte(p, texte, taille=9.5, police=POLICE_CODE)
+        fond = self.theme.couleur_fond_code or FOND_CODE
+        accent = self.theme.couleur_accent or self.theme.couleur_primaire
+        self._appliquer_fond(p, fond)  # le XML brut d'abord, le formatage ensuite
+        self._appliquer_bordures(p, cotes=("left",), val="single", sz="12", space="8", hex_color=accent)
+        p.paragraph_format.left_indent = Inches(0.18)
+        p.paragraph_format.space_before = Pt(4)
+        p.paragraph_format.space_after = Pt(6)
+        self._ajouter_texte(p, texte, taille=9.5, police=self.theme.police_code or POLICE_CODE)
 
     def _bloc_capture(self, texte: str) -> None:
+        assert self.doc is not None
         m = CAPTURE.match(texte)
         quoi, legende = (m.group(1), m.group(2)) if m else (texte, "")
         self._n_fig += 1
 
         cadre = self.doc.add_paragraph()
-        self._appliquer_cadre(cadre)  # le XML brut d'abord, le formatage ensuite
+        self._appliquer_cadre(cadre, hex_color=self.theme.couleur_bordure_cadre or COULEUR_CADRE)
         cadre.alignment = WD_ALIGN_PARAGRAPH.CENTER
         cadre.paragraph_format.space_before = Pt(8)
         cadre.paragraph_format.keep_with_next = True  # le cadre reste collé à sa légende
@@ -204,6 +270,7 @@ class DocxRenderer:
 
         p = self.doc.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.paragraph_format.space_after = Pt(8)
         etiquette = f"Figure {self._n_fig} : {legende}" if legende else f"Figure {self._n_fig}"
         self._ajouter_texte(p, etiquette, taille=10, italique=True)
 
@@ -239,14 +306,9 @@ class DocxRenderer:
 
 
 if __name__ == "__main__":
-    import traceback
-
     racine_projet = Path(__file__).resolve().parents[3]
     chemin_fixture = racine_projet / "tests" / "fixtures" / "testv1.json"
 
-    try:
-        texte = chemin_fixture.read_text(encoding="utf-8")
-        s = Structure.model_validate_json(texte)
-        DocxRenderer(s, theme=THEMES_PREDEFINIS["universitaire"]).render()
-    except Exception:
-        traceback.print_exc()  # la trace complète montre la ligne fautive
+    texte = chemin_fixture.read_text(encoding="utf-8")
+    s = Structure.model_validate_json(texte)
+    DocxRenderer(s, theme=THEMES_PREDEFINIS["universitaire"]).render()
