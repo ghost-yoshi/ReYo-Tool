@@ -46,8 +46,8 @@ pythonpath = ["src"]
 
 
 [tool.vercel]
-# app.py ajoute src/ à sys.path avant d'importer le paquet reyo.
-entrypoint = "app:app"
+# api/index.py expose l'application FastAPI à Vercel.
+entrypoint = "api.index:app"
 
 [tool.vercel.scripts]
 # Compile le frontend (SPA) dans ./static : Vercel ne passe pas par le Dockerfile.

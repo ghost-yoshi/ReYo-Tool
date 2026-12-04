@@ -3,16 +3,21 @@
   "buildCommand": "python3 build.py",
   "outputDirectory": "static",
   "functions": {
-    "app.py": {
+    "api/index.py": {
       "maxDuration": 60,
-      "includeFiles": "static/**"
+      "includeFiles": "src/**"
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/app.py" },
-    { "source": "/health", "destination": "/app.py" },
-    { "source": "/docs", "destination": "/app.py" },
-    { "source": "/openapi.json", "destination": "/app.py" },
+    { "source": "/api/health", "destination": "/api/health" },
+    { "source": "/api/themes", "destination": "/api/themes" },
+    { "source": "/api/prompt-structure", "destination": "/api/prompt-structure" },
+    { "source": "/api/schema", "destination": "/api/schema" },
+    { "source": "/api/validate", "destination": "/api/validate" },
+    { "source": "/api/render", "destination": "/api/render" },
+    { "source": "/health", "destination": "/api/health" },
+    { "source": "/docs", "destination": "/api/docs" },
+    { "source": "/openapi.json", "destination": "/api/openapi" },
     { "source": "/assets/(.*)", "destination": "/assets/$1" },
     { "source": "/favicon.ico", "destination": "/favicon.ico" },
     { "source": "/(.*)", "destination": "/index.html" }
