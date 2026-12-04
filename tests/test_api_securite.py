@@ -125,3 +125,29 @@ def test_cors_autorise_le_dev_local_et_refuse_un_site_tiers():
 
     tiers = client.get("/api/health", headers={"Origin": "https://evil.example"})
     assert "access-control-allow-origin" not in tiers.headers
+
+
+def test_rate_limit_bloque_apres_le_quota_et_exempte_health():
+    from fastapi import FastAPI
+    from reyo.api.main import LimiteurDebit
+
+    mini = FastAPI()
+
+    @mini.get("/api/ping")
+    def ping():
+        return {"ok": True}
+
+    @mini.get("/api/health")
+    def health():
+        return {"status": "ok"}
+
+    mini.add_middleware(LimiteurDebit, fenetre_sec=60, limite_api=2, limite_render=1)
+    client = TestClient(mini)
+
+    assert client.get("/api/ping", headers={"x-forwarded-for": "10.0.0.1"}).status_code == 200
+    assert client.get("/api/ping", headers={"x-forwarded-for": "10.0.0.1"}).status_code == 200
+    bloque = client.get("/api/ping", headers={"x-forwarded-for": "10.0.0.1"})
+    assert bloque.status_code == 429
+    assert "retry-after" in bloque.headers
+    assert client.get("/api/health", headers={"x-forwarded-for": "10.0.0.1"}).status_code == 200
+    assert client.get("/api/ping", headers={"x-forwarded-for": "10.0.0.2"}).status_code == 200

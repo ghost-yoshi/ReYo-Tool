@@ -1,4 +1,4 @@
-import type { Structure, StructureKit, StructureValidation, Theme } from "@/types";
+import type { Structure, StructureKit, StructureValidation, StyleSection, StyleTitre, Theme } from "@/types";
 
 export const apiConfigured = Boolean(import.meta.env["VITE_REYO_API_URL"]?.trim());
 export const generateEnabled = import.meta.env["VITE_ENABLE_GENERATE"] === "true";
@@ -16,7 +16,6 @@ export function filenameFromDisposition(header: string | null): string {
 }
 async function request(path: string, options: RequestInit = {}) {
   const base = import.meta.env["VITE_REYO_API_URL"]?.trim().replace(/\/$/, "");
-  console.log(base)
   if (!base) throw new ApiError(["Impossible de joindre le service. L’adresse de l’API n’est pas configurée."]);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30_000);
@@ -25,6 +24,10 @@ async function request(path: string, options: RequestInit = {}) {
     if (!response.ok) {
       let body: { detail?: unknown } = {};
       try { body = await response.json(); } catch { /* no JSON response */ }
+      if (response.status === 429) {
+        const msg = typeof body.detail === "string" ? body.detail : "Trop de requêtes. Réessayez dans quelques secondes.";
+        throw new ApiError([msg], 429);
+      }
       throw new ApiError(response.status === 422 ? detailMessages(body.detail) : [`Le service a renvoyé une erreur (${response.status}). Réessayez.`], response.status);
     }
     // Consume the body before clearing the timeout, including binary transfers.
@@ -52,15 +55,15 @@ export function downloadDocument(result: { blob: Blob; filename: string }) {
 }
 const defaultPalette: [string, string, string, string, string] = ["Calibri", "#1F3864", "#5B6B7F", "#222222", "#F7F8FA"];
 const palettes: Record<string, [string, string, string, string, string]> = {
-  academic: ["Times New Roman", "#1F3864", "#5B6B7F", "#222222", "#F7F8FA"],
-  compte_rendu_tp: ["Calibri", "#1D4E89", "#9A3412", "#1F2937", "#F8FAFC"],
-  modern_tech: ["Segoe UI", "#0F766E", "#475569", "#1F2937", "#F0FDFA"],
-  universitaire: ["Cambria", "#1B2A4A", "#6B7280", "#1A1A1A", "#F8F7F4"],
-  classique_bordeaux: ["Georgia", "#6D1A36", "#6B5B5B", "#2B2B2B", "#FBF7F8"],
-  rapport_ingenieur: ["Calibri", "#14395E", "#475569", "#1F2933", "#F5F8FB"],
-  minimal_gris: ["Arial", "#27272A", "#71717A", "#27272A", "#FAFAFA"],
-  nature_vert: ["Trebuchet MS", "#1E4D2B", "#4A7C59", "#1F2A1F", "#F6FAF7"],
-  litteraire: ["Garamond", "#3E2C1C", "#8B6B4A", "#2A2016", "#FBF8F3"],
+  academic: ["Times New Roman", "#1B365D", "#5B6B7F", "#1F242D", "#FAF8F5"],
+  compte_rendu_tp: ["Calibri", "#1D4ED8", "#C2410C", "#1E293B", "#F8FAFC"],
+  modern_tech: ["Segoe UI", "#0F766E", "#0891B2", "#0F172A", "#ECFEFF"],
+  universitaire: ["Cambria", "#312E81", "#B45309", "#1C1917", "#FEFCE8"],
+  classique_bordeaux: ["Georgia", "#7F1D1D", "#92400E", "#292524", "#FFF7ED"],
+  rapport_ingenieur: ["Calibri", "#0F172A", "#0284C7", "#1E293B", "#F0F9FF"],
+  minimal_gris: ["Arial", "#18181B", "#52525B", "#27272A", "#FAFAFA"],
+  nature_vert: ["Trebuchet MS", "#14532D", "#15803D", "#1A2E1A", "#F0FDF4"],
+  litteraire: ["Garamond", "#451A03", "#92400E", "#291D12", "#FFFBEB"],
   accessible: ["Verdana", "#000000", "#0047AB", "#000000", "#FFFFFF"],
 };
 /** The service may return either full theme objects or a simple key → name map. */
@@ -74,10 +77,16 @@ export function normalizeThemes(data: unknown): Record<string, Theme> {
     if (!value || typeof value !== "object") { out[key] = base; continue; }
     const theme: Theme = { ...base };
     const fields = value as Record<string, unknown>;
-    for (const field of ["nom", "description", "police_principale", "couleur_primaire", "couleur_secondaire", "couleur_texte", "couleur_fond"] as const) {
+    for (const field of ["nom", "description", "categorie", "police_principale", "police_web", "police_code", "couleur_primaire", "couleur_secondaire", "couleur_accent", "couleur_texte", "couleur_fond", "couleur_fond_code", "couleur_bordure_cadre"] as const) {
       if (typeof fields[field] === "string" && fields[field]) theme[field] = fields[field] as string;
     }
-    for (const field of ["taille_titre", "taille_section", "taille_texte"] as const) {
+    if (typeof fields["style_titre"] === "string" && ["souligne", "bandeau", "barre_gauche", "epure"].includes(fields["style_titre"])) {
+      theme.style_titre = fields["style_titre"] as StyleTitre;
+    }
+    if (typeof fields["style_section"] === "string" && ["barre_gauche", "souligne", "pilule", "classique"].includes(fields["style_section"])) {
+      theme.style_section = fields["style_section"] as StyleSection;
+    }
+    for (const field of ["taille_titre", "taille_section", "taille_texte", "interligne"] as const) {
       if (typeof fields[field] === "number" && fields[field]) theme[field] = fields[field] as number;
     }
     out[key] = theme;

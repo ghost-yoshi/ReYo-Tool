@@ -52,27 +52,36 @@ function StructureHelper() {
     </div>
   </details>;
 }
-function ThemeCard({ theme, selected, onSelect }: { theme: Theme; selected: boolean; onSelect: () => void }) {
-  // Theme colors, sizes and fonts are service-supplied document data, not interface styling.
+function ThemeCard({ theme, selected, preview, onSelect }: { theme: Theme; selected: boolean; preview: { title: string; section: string; command?: string }; onSelect: () => void }) {
   const hex = (value: string | undefined, fallback: string) => {
     const v = value?.replace(/^#/, "") ?? "";
     return /^[0-9a-f]{6}$/i.test(v) ? `#${v}` : fallback;
   };
   const variables = {
-    "--preview-font": `"${theme.police_principale.replace(/["\\;]/g, "")}"`,
+    "--preview-font": theme.police_web ? theme.police_web.replace(/;/g, "") : `"${theme.police_principale.replace(/["\\;]/g, "")}"`,
     "--preview-primary": hex(theme.couleur_primaire, "var(--foreground)"),
     "--preview-secondary": hex(theme.couleur_secondaire, "var(--muted-foreground)"),
+    "--preview-accent": hex(theme.couleur_accent, hex(theme.couleur_primaire, "var(--primary)")),
     "--preview-text": hex(theme.couleur_texte, "var(--foreground)"),
     "--preview-bg": hex(theme.couleur_fond, "var(--card)"),
+    "--preview-code-bg": hex(theme.couleur_fond_code, "#F2F4F8"),
+    "--preview-capture-border": hex(theme.couleur_bordure_cadre, "#94A3B8"),
     "--preview-title-size": `${theme.taille_titre}px`,
     "--preview-section-size": `${theme.taille_section}px`,
     "--preview-body-size": `${theme.taille_texte}px`,
+    "--preview-line-height": String(theme.interligne ?? 1.35),
   } as CSSProperties;
-  return <Button variant="ghost" className={`theme-card ${selected ? "selected" : ""}`} style={variables} aria-pressed={selected} aria-label={`Choisir le thème ${theme.nom}`} onClick={onSelect}>
-    <div className="flex items-start justify-between gap-3 border-b px-5 py-4"><span className="min-w-0"><span className="block font-semibold">{theme.nom}</span>{theme.description && <span className="mt-1 block text-xs font-normal leading-snug text-muted-foreground">{theme.description}</span>}</span><span className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${selected ? "border-primary bg-primary text-primary-foreground" : "border-border"}`}>{selected && <Check className="size-3" />}</span></div>
-    <div className="theme-preview"><div className="theme-title">Titre du compte rendu</div><div className="theme-section">1. Section</div><div className="theme-body">Texte courant. Une présentation soignée pour vos observations et vos résultats.</div></div>
-    <div className="flex items-center justify-between border-t px-5 py-4"><span className="text-xs text-muted-foreground">{theme.police_principale}</span><span className="flex gap-1.5" aria-hidden="true"><span className="swatch swatch-primary" /><span className="swatch swatch-secondary" /><span className="swatch swatch-text" /><span className="swatch swatch-fond" /></span></div>
-  </Button>;
+  return <button type="button" className={`theme-card ${selected ? "selected" : ""}`} style={variables} aria-pressed={selected} aria-label={`Choisir le thème ${theme.nom}`} onClick={onSelect}>
+    <div className="flex items-start justify-between gap-3 border-b px-5 py-4"><span className="min-w-0">{theme.categorie && <span className="mb-1.5 inline-block rounded-full border px-2 py-0.5 text-[10px] font-medium text-muted-foreground">{theme.categorie}</span>}<span className="block font-semibold">{theme.nom}</span>{theme.description && <span className="mt-1 block text-xs font-normal leading-snug text-muted-foreground">{theme.description}</span>}</span><span className={`flex size-5 shrink-0 items-center justify-center rounded-full border ${selected ? "border-primary bg-primary text-primary-foreground" : "border-border"}`}>{selected && <Check className="size-3" />}</span></div>
+    <div className="theme-preview">
+      <div className="theme-title line-clamp-2" data-style={theme.style_titre ?? "souligne"}>{preview.title}</div>
+      <div className="theme-section truncate" data-style={theme.style_section ?? "barre_gauche"}>{preview.section}</div>
+      <div className="theme-body">Une présentation claire et hiérarchisée pour vos observations et résultats.</div>
+      {preview.command && <div className="theme-code">$ {preview.command}</div>}
+      <div className="theme-capture">[Figure 1 : Aperçu de capture]</div>
+    </div>
+    <div className="flex items-center justify-between border-t px-5 py-3.5"><span className="text-xs text-muted-foreground">{theme.police_principale}</span><span className="flex gap-1.5" aria-hidden="true"><span className="swatch swatch-primary" /><span className="swatch swatch-secondary" /><span className="swatch swatch-text" /><span className="swatch swatch-fond" /></span></div>
+  </button>;
 }
 export function ReYo() {
   const { draft, setDraft, reset, storageError } = useDraft();
@@ -152,7 +161,7 @@ export function ReYo() {
         {draft.exampleMode && <p className="mb-6 flex items-center gap-2 text-xs text-muted-foreground"><Info className="size-4" />Thèmes d’exemple · Le téléchargement Word nécessite le service.</p>}
         {!draft.exampleMode && themes.isPending && <div className="grid gap-5 sm:grid-cols-3">{[1, 2, 3].map(i => <div key={i} className="h-[330px] animate-pulse rounded-lg bg-muted" aria-label="Chargement des thèmes" />)}</div>}
         {!draft.exampleMode && themes.isError && <div className="border-y py-10 text-center"><FileText className="mx-auto mb-4 size-8 text-muted-foreground" /><p className="mb-2 font-medium">Les thèmes ne sont pas disponibles</p><p className="mb-5 text-sm text-muted-foreground">{themes.error instanceof ApiError ? themes.error.message : "Impossible de joindre le service"}</p><Button variant="outline" onClick={() => void themes.refetch()}><RotateCcw />Réessayer</Button></div>}
-        {availableThemes && <div className="grid gap-5 sm:grid-cols-3">{Object.entries(availableThemes).map(([key, theme]) => <ThemeCard key={key} theme={theme} selected={draft.theme === key} onSelect={() => { setDraft(d => ({ ...d, theme: key })); render.reset(); }} />)}</div>}
+        {availableThemes && <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">{Object.entries(availableThemes).map(([key, theme]) => <ThemeCard key={key} theme={theme} selected={draft.theme === key} preview={{ title: structure?.meta.titre || "Titre du compte rendu", section: allNodes.find(n => n.type === "section")?.enonce || "1. Objectifs du TP", command: allNodes.find(n => n.attendu.includes("commande"))?.enonce || "ipconfig /all" }} onSelect={() => { setDraft(d => ({ ...d, theme: key })); render.reset(); }} />)}</div>}
         {availableThemes && Object.keys(availableThemes).length === 0 && <p role="status">Aucun thème n’est proposé par le service. <Button variant="link" onClick={() => void themes.refetch()}>Réessayer</Button></p>}
       </>}
       {step === 4 && structure && <>
